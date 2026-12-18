@@ -306,7 +306,10 @@ function NetworkRow({ api, n, busy, onRemove }: { api: MatrixPluginAPI; n: Netwo
         {n.driver}
         {n.scope && n.scope !== "local" ? ` · ${n.scope}` : ""}
       </span>
-      {!builtin && (
+      {builtin ? (
+        // Takes the Remove button's place, so the driver lines up with the other rows'.
+        <span className="size-6 shrink-0" data-testid="no-remove" aria-hidden="true" />
+      ) : (
         <span className={actionsClass}>
           <IconButton icon="trash" title="Remove" disabled={busy} onClick={onRemove} />
         </span>

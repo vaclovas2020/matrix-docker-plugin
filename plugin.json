@@ -1,7 +1,7 @@
 {
   "id": "docker",
   "name": "Docker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A Docker view in the sidebar: containers, images with their tags, volumes and networks, where the workspace is.",
   "author": "vaclovas2020",
   "main": "index.js",

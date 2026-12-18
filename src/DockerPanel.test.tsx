@@ -85,6 +85,9 @@ it("shows running containers, images with their tags, volumes and networks", asy
   // The built-in networks can't be removed.
   const networks = screen.getByRole("region", { name: "Networks" });
   expect(within(networks).getAllByTitle("Remove")).toHaveLength(1);
+  // Their row keeps the button's space, so the driver lines up with the other rows'.
+  const bridge = within(networks).getByText("bridge", { selector: "span.truncate" }).closest("li")!;
+  expect(within(bridge).getByTestId("no-remove").className).toContain("size-6");
 });
 
 it("shows stopped containers when asked, and remembers it", async () => {
