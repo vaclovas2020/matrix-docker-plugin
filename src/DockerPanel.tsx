@@ -1,0 +1,316 @@
+import type { ReactNode } from "react";
+import {
+  BUILTIN_NETWORKS,
+  containerArgs,
+  docker,
+  imageRemoveArgs,
+  loadSnapshot,
+  logsCommand,
+  networkRemoveArgs,
+  shellCommand,
+  shortId,
+  volumeRemoveArgs,
+  type Container,
+  type ContainerAction,
+  type ImageGroup,
+  type Listed,
+  type Network,
+  type Snapshot,
+  type Volume,
+} from "./docker";
+import { ICONS } from "./icons";
+import type { MatrixPluginAPI } from "./matrix";
+import { React } from "./react";
+
+/** How often the view lists everything again while it is shown. */
+export const REFRESH_MS = 5000;
+
+const STORE_KEY = "matrix-docker";
+
+type SectionId = "containers" | "images" | "volumes" | "networks";
+
+interface Prefs {
+  collapsed: Partial<Record<SectionId, boolean>>;
+  showStopped: boolean;
+}
+
+function readPrefs(): Prefs {
+  try {
+    const p = JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}");
+    return { collapsed: p.collapsed ?? {}, showStopped: !!p.showStopped };
+  } catch {
+    return { collapsed: {}, showStopped: false };
+  }
+}
+
+/** The Docker view: what Docker has where the workspace is, and buttons to act on it. */
+export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
+  const { SectionHeader, IconButton, Button } = api.ui;
+  const { connId, where } = api.useWorkspace();
+  // What the last listing gave, and for which connection.
+  const [result, setResult] = React.useState<{ key: string; snapshot?: Snapshot; error?: string } | null>(null);
+  const [prefs, setPrefs] = React.useState(readPrefs);
+  // What is being done to, by key, so its buttons wait.
+  const [busy, setBusy] = React.useState<Set<string>>(() => new Set());
+  const request = React.useRef(0);
+
+  const load = React.useCallback(async () => {
+    const n = ++request.current;
+    if (!connId) return;
+    let next: NonNullable<typeof result>;
+    try {
+      next = { key: connId, snapshot: await loadSnapshot(api, where) };
+    } catch (e) {
+      next = { key: connId, error: e instanceof Error ? e.message : String(e) };
+    }
+    // A later listing, or another connection's, replaces this one.
+    if (n === request.current) setResult(next);
+  }, [api, connId, where]);
+
+  React.useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const updatePrefs = (change: (p: Prefs) => Prefs) =>
+    setPrefs((p) => {
+      const next = change(p);
+      localStorage.setItem(STORE_KEY, JSON.stringify(next));
+      return next;
+    });
+  const toggle = (id: SectionId) => updatePrefs((p) => ({ ...p, collapsed: { ...p.collapsed, [id]: !p.collapsed[id] } }));
+
+  /** Runs docker for the item with key, then lists everything again. */
+  const act = async (key: string, args: string[]) => {
+    setBusy((b) => new Set(b).add(key));
+    try {
+      await docker(api, args);
+    } catch (e) {
+      api.toast(e instanceof Error ? e.message : String(e), true);
+    } finally {
+      setBusy((b) => {
+        const next = new Set(b);
+        next.delete(key);
+        return next;
+      });
+      void load();
+    }
+  };
+
+  /** Asks first, then removes. */
+  const remove = async (key: string, title: string, message: string, args: string[]) => {
+    const choice = await api.confirm(title, message, [
+      { id: "remove", label: "Remove", danger: true },
+      { id: "cancel", label: "Cancel", primary: true },
+    ]);
+    if (choice === "remove") await act(key, args);
+  };
+
+  const containerAction = (c: Container, action: ContainerAction) => {
+    const args = containerArgs(action, c.id);
+    if (action !== "remove") return void act(`c:${c.id}`, args);
+    const running = c.state === "running" || c.state === "paused" || c.state === "restarting";
+    void remove(`c:${c.id}`, `Remove container ${c.name}?`, running ? "It is running: it will be stopped first." : "Its file changes are lost.", args);
+  };
+
+  const openTerminal = (c: Container, kind: "logs" | "shell") =>
+    void api.terminals.open({
+      command: kind === "logs" ? logsCommand(c) : shellCommand(c),
+      title: `${c.name} ${kind}`,
+      place: "editor",
+      icon: kind === "logs" ? "fileText" : "terminal",
+      tag: "docker",
+    });
+
+  const current = result?.key === connId ? result : null;
+  const snapshot = current?.snapshot;
+
+  const section = <T,>(id: SectionId, title: string, listedItems: Listed<T> | undefined, body: (items: T[]) => ReactNode, count?: number, actions?: ReactNode) => {
+    const collapsed = !!prefs.collapsed[id];
+    const n = count ?? listedItems?.items?.length;
+    return (
+      <section key={id} aria-label={title}>
+        <SectionHeader actions={!collapsed && actions}>
+          <button type="button" className="flex items-center gap-1 uppercase" aria-expanded={!collapsed} onClick={() => toggle(id)}>
+            <api.ui.Icon name={collapsed ? "chevronRight" : "chevronDown"} className="size-3" />
+            {title}
+            {n !== undefined && <span className="mdk-count">({n})</span>}
+          </button>
+        </SectionHeader>
+        {!collapsed &&
+          (listedItems?.error ? (
+            <p className="px-3 pb-2 text-danger select-text">{listedItems.error}</p>
+          ) : listedItems?.items?.length ? (
+            <ul className="pb-2">{body(listedItems.items)}</ul>
+          ) : (
+            <p className="px-3 pb-2 text-fg-muted">{id === "containers" && !prefs.showStopped ? "No running containers." : `No ${id}.`}</p>
+          ))}
+      </section>
+    );
+  };
+
+  const containers = snapshot?.containers;
+  const shownContainers: Listed<Container> | undefined =
+    containers?.items && !prefs.showStopped ? { items: containers.items.filter((c) => c.state === "running" || c.state === "restarting" || c.state === "paused") } : containers;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <SectionHeader actions={<IconButton icon="refresh" title="Refresh" onClick={() => void load()} disabled={!connId} />}>Docker on {where}</SectionHeader>
+      {!connId ? (
+        <p className="px-3 text-fg-muted">Open a folder to see Docker where it is.</p>
+      ) : current?.error ? (
+        <div className="mx-3 flex flex-col items-start gap-2">
+          <p className="text-danger select-text">{current.error}</p>
+          <Button onClick={() => void load()}>Retry</Button>
+        </div>
+      ) : !snapshot ? (
+        <p className="px-3 text-fg-muted">Loading…</p>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto pb-2">
+          {section(
+            "containers",
+            "Containers",
+            shownContainers,
+            (items) => items.map((c) => <ContainerRow key={c.id} api={api} c={c} busy={busy.has(`c:${c.id}`)} onAction={containerAction} onTerminal={openTerminal} />),
+            undefined,
+            <IconButton
+              icon={prefs.showStopped ? ICONS.eyeOff : ICONS.eye}
+              title={prefs.showStopped ? "Hide stopped containers" : "Show stopped containers"}
+              aria-pressed={prefs.showStopped}
+              onClick={() => updatePrefs((p) => ({ ...p, showStopped: !p.showStopped }))}
+            />,
+          )}
+          {section(
+            "images",
+            "Images",
+            snapshot.images,
+            (groups) => groups.map((g) => <ImageRow key={g.repository} api={api} group={g} busy={busy} onRemove={(ref, label) => void remove(`i:${ref}`, `Remove image ${label}?`, "Containers that use it must be removed first.", imageRemoveArgs(ref))} />),
+            snapshot.images.items?.reduce((n, g) => n + g.tags.length, 0),
+          )}
+          {section("volumes", "Volumes", snapshot.volumes, (items) =>
+            items.map((v) => (
+              <VolumeRow key={v.name} api={api} v={v} busy={busy.has(`v:${v.name}`)} onRemove={() => void remove(`v:${v.name}`, `Remove volume ${v.name}?`, "Its data is lost.", volumeRemoveArgs(v.name))} />
+            )),
+          )}
+          {section("networks", "Networks", snapshot.networks, (items) =>
+            items.map((n) => (
+              <NetworkRow key={n.id || n.name} api={api} n={n} busy={busy.has(`n:${n.name}`)} onRemove={() => void remove(`n:${n.name}`, `Remove network ${n.name}?`, "Containers still connected to it must be disconnected first.", networkRemoveArgs(n.name))} />
+            )),
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STATE_COLOURS: Record<string, string> = { running: "#3fb950", restarting: "#d29922", paused: "#d29922" };
+
+const rowClass = "group flex items-center gap-2 py-1 pr-1 pl-3 hover:bg-hover";
+const actionsClass = "mdk-actions invisible flex shrink-0 items-center group-hover:visible";
+
+function ContainerRow({
+  api,
+  c,
+  busy,
+  onAction,
+  onTerminal,
+}: {
+  api: MatrixPluginAPI;
+  c: Container;
+  busy: boolean;
+  onAction: (c: Container, action: ContainerAction) => void;
+  onTerminal: (c: Container, kind: "logs" | "shell") => void;
+}) {
+  const { IconButton } = api.ui;
+  const running = c.state === "running";
+  const tooltip = [c.name, c.image, c.status, c.ports].filter(Boolean).join("\n");
+  return (
+    <li className={rowClass} title={tooltip}>
+      <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: STATE_COLOURS[c.state] ?? "var(--color-fg-muted)" }} aria-label={c.state} />
+      <span className="min-w-0 flex-1 truncate">
+        {c.name}
+        <span className="ml-1 text-[11px] text-fg-muted">{c.image}</span>
+      </span>
+      <span className={actionsClass}>
+        {running ? (
+          <IconButton icon={ICONS.stop} title="Stop" disabled={busy} onClick={() => onAction(c, "stop")} />
+        ) : (
+          <IconButton icon={ICONS.play} title="Start" disabled={busy} onClick={() => onAction(c, "start")} />
+        )}
+        <IconButton icon={ICONS.restart} title="Restart" disabled={busy} onClick={() => onAction(c, "restart")} />
+        <IconButton icon="fileText" title="Logs" onClick={() => onTerminal(c, "logs")} />
+        <IconButton icon="terminal" title="Shell" disabled={!running} onClick={() => onTerminal(c, "shell")} />
+        <IconButton icon="trash" title="Remove" disabled={busy} onClick={() => onAction(c, "remove")} />
+      </span>
+    </li>
+  );
+}
+
+function ImageRow({ api, group, busy, onRemove }: { api: MatrixPluginAPI; group: ImageGroup; busy: Set<string>; onRemove: (ref: string, label: string) => void }) {
+  const { Icon } = api.ui;
+  return (
+    <li className="py-1 pr-1 pl-3">
+      <div className="flex items-center gap-2" title={group.repository}>
+        <Icon name={ICONS.image} className="size-3.5 text-fg-muted" />
+        <span className="min-w-0 flex-1 truncate">{group.repository}</span>
+      </div>
+      <div className="mt-1 flex flex-wrap gap-1 pl-6">
+        {group.tags.map((t) => (
+          <span
+            key={t.ref}
+            className="group flex items-center gap-1 rounded bg-panel-2 px-1.5 text-[11px] ring-1 ring-line"
+            title={[t.ref, shortId(t.id), t.size, t.created].filter(Boolean).join("\n")}
+          >
+            {t.tag}
+            <span className="text-fg-muted">{t.size}</span>
+            <button
+              type="button"
+              aria-label={`Remove ${t.ref}`}
+              title="Remove"
+              disabled={busy.has(`i:${t.ref}`)}
+              className="text-fg-muted hover:text-fg disabled:opacity-40"
+              onClick={() => onRemove(t.ref, group.repository === "<none>" ? t.tag : t.ref)}
+            >
+              <Icon name="close" className="size-3" />
+            </button>
+          </span>
+        ))}
+      </div>
+    </li>
+  );
+}
+
+function VolumeRow({ api, v, busy, onRemove }: { api: MatrixPluginAPI; v: Volume; busy: boolean; onRemove: () => void }) {
+  const { Icon, IconButton } = api.ui;
+  return (
+    <li className={rowClass} title={v.name}>
+      <Icon name="fileDatabase" className="size-3.5 text-fg-muted" />
+      <span className="min-w-0 flex-1 truncate">{v.name}</span>
+      <span className="shrink-0 text-[11px] text-fg-muted">{v.driver}</span>
+      <span className={actionsClass}>
+        <IconButton icon="trash" title="Remove" disabled={busy} onClick={onRemove} />
+      </span>
+    </li>
+  );
+}
+
+function NetworkRow({ api, n, busy, onRemove }: { api: MatrixPluginAPI; n: Network; busy: boolean; onRemove: () => void }) {
+  const { Icon, IconButton } = api.ui;
+  const builtin = BUILTIN_NETWORKS.has(n.name);
+  return (
+    <li className={rowClass} title={[n.name, n.driver, n.scope].filter(Boolean).join("\n")}>
+      <Icon name={ICONS.network} className="size-3.5 text-fg-muted" />
+      <span className="min-w-0 flex-1 truncate">{n.name}</span>
+      <span className="shrink-0 text-[11px] text-fg-muted">
+        {n.driver}
+        {n.scope && n.scope !== "local" ? ` · ${n.scope}` : ""}
+      </span>
+      {!builtin && (
+        <span className={actionsClass}>
+          <IconButton icon="trash" title="Remove" disabled={busy} onClick={onRemove} />
+        </span>
+      )}
+    </li>
+  );
+}
