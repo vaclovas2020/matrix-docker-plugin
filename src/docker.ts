@@ -235,7 +235,8 @@ export const parseNetwork = (row: Record<string, unknown>): Network => ({
 /** A readable message for what a failed docker command printed. */
 export function friendlyError(text: string, code: number, where: string): string {
   if (code === 127 || /docker: (command )?not found/i.test(text)) return `Docker isn't installed on ${where}.`;
-  if (/cannot connect to the docker daemon|is the docker daemon running|error during connect/i.test(text)) {
+  // Podman's docker says "Cannot connect to Podman" when its machine or service is stopped.
+  if (/cannot connect to the docker daemon|is the docker daemon running|error during connect|cannot connect to podman/i.test(text)) {
     return `Docker isn't running on ${where}.`;
   }
   if (/permission denied.*docker\.sock/i.test(text)) return `You aren't allowed to use Docker on ${where}: ${text}`;

@@ -136,6 +136,13 @@ describe("errors", () => {
     expect(friendlyError("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", 1, "x")).toBe(
       "Docker isn't running on x.",
     );
+    expect(
+      friendlyError(
+        "Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM\nError: unable to connect to Podman socket",
+        125,
+        "this Mac",
+      ),
+    ).toBe("Docker isn't running on this Mac.");
     expect(friendlyError("permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock", 1, "x")).toMatch(
       /^You aren't allowed to use Docker on x: permission denied/,
     );
