@@ -17,6 +17,8 @@ const LISTING = listing({
     [
       j({ ID: "c-web", Names: "web", Image: "nginx:1", State: "running", Status: "Up 2 hours", Ports: "80/tcp" }),
       j({ ID: "c-old", Names: "old", Image: "busybox", State: "exited", Status: "Exited (0) 2 days ago" }),
+      j({ ID: "c-api", Names: "shop-api-1", Image: "shop-api", State: "running", Labels: "com.docker.compose.project=shop,com.docker.compose.service=api" }),
+      j({ ID: "c-db", Names: "shop-db-1", Image: "postgres", State: "exited", Labels: "com.docker.compose.project=shop,com.docker.compose.service=db" }),
     ],
     0,
   ],
@@ -86,7 +88,7 @@ it("shows running containers, images with their tags, volumes and networks", asy
   const networks = screen.getByRole("region", { name: "Networks" });
   expect(within(networks).getAllByTitle("Remove")).toHaveLength(1);
   // Their row keeps the button's space, so the driver lines up with the other rows'.
-  const bridge = within(networks).getByText("bridge", { selector: "span.truncate" }).closest("li")!;
+  const bridge = within(networks).getByText("bridge", { selector: "span.mdk\\:truncate" }).closest("li")!;
   expect(within(bridge).getByTestId("no-remove").className).toContain("size-6");
 });
 
@@ -99,6 +101,68 @@ it("shows stopped containers when asked, and remembers it", async () => {
   expect(JSON.parse(localStorage.getItem("matrix-docker")!).showStopped).toBe(true);
   fireEvent.click(screen.getByTitle("Hide stopped containers"));
   expect(screen.queryByText("old")).toBeNull();
+});
+
+it("groups Compose containers under their project, before the others", async () => {
+  const api = makeAPI();
+  render(<DockerPanel api={api} />);
+  const containers = await screen.findByRole("region", { name: "Containers" });
+  const shop = within(containers).getByRole("button", { name: "shop" }).closest("li")!;
+  expect(within(shop).getByText("1/2 running")).toBeTruthy();
+  // Its containers go by their service, and the stopped one is hidden until asked for.
+  const apiRow = within(shop).getByText("api").closest("li")!;
+  expect(apiRow.title).toContain("shop-api-1");
+  // Indented under the project.
+  expect(apiRow.className).toContain("mdk:pl-7");
+  expect(apiRow.className).not.toContain("pl-3");
+  expect(within(shop).queryByText("db")).toBeNull();
+  const rows = within(containers).getAllByRole("listitem");
+  expect(rows.indexOf(shop)).toBeLessThan(rows.indexOf(within(containers).getByText("web").closest("li")!));
+  fireEvent.click(screen.getByTitle("Show stopped containers"));
+  expect(within(shop).getByText("db")).toBeTruthy();
+});
+
+it("folds a project, and remembers it", async () => {
+  const api = makeAPI();
+  render(<DockerPanel api={api} />);
+  const toggle = await screen.findByRole("button", { name: "shop" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(screen.queryByText("api")).toBeNull();
+  expect(JSON.parse(localStorage.getItem("matrix-docker")!).collapsedProjects).toEqual({ shop: true });
+  cleanup();
+  render(<DockerPanel api={api} />);
+  await screen.findByText("web");
+  expect(screen.queryByText("api")).toBeNull();
+});
+
+it("acts on all of a project's containers, and opens its logs", async () => {
+  const api = makeAPI();
+  render(<DockerPanel api={api} />);
+  const shop = (await screen.findByRole("button", { name: "shop" })).parentElement!;
+  fireEvent.click(within(shop).getByTitle("Stop"));
+  await waitFor(() => expect(actions(api)).toEqual([["stop", "c-api", "c-db"]]));
+  fireEvent.click(within(shop).getByTitle("Restart"));
+  await waitFor(() => expect(actions(api)).toHaveLength(2));
+  api.confirm.mockResolvedValueOnce("cancel");
+  fireEvent.click(within(shop).getByTitle("Remove"));
+  await waitFor(() =>
+    expect(api.confirm).toHaveBeenCalledWith(
+      "Remove project shop?",
+      "Its 2 containers are removed; running ones are stopped first. Its volumes and networks are kept.",
+      expect.any(Array),
+    ),
+  );
+  fireEvent.click(within(shop).getByTitle("Remove"));
+  await waitFor(() =>
+    expect(actions(api)).toEqual([
+      ["stop", "c-api", "c-db"],
+      ["restart", "c-api", "c-db"],
+      ["rm", "-f", "c-api", "c-db"],
+    ]),
+  );
+  fireEvent.click(within(shop).getByTitle("Logs"));
+  expect(api.terminals.open).toHaveBeenCalledWith({ command: "docker compose -p shop logs -f --tail 200", title: "shop logs", place: "editor", icon: "fileText", tag: "docker" });
 });
 
 it("collapses sections, and remembers it", async () => {

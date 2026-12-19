@@ -2,14 +2,18 @@ import type { ReactNode } from "react";
 import {
   BUILTIN_NETWORKS,
   containerArgs,
+  containersArgs,
   docker,
+  groupContainers,
   imageRemoveArgs,
   loadSnapshot,
   logsCommand,
   networkRemoveArgs,
+  projectLogsCommand,
   shellCommand,
   shortId,
   volumeRemoveArgs,
+  type ComposeProject,
   type Container,
   type ContainerAction,
   type ImageGroup,
@@ -31,15 +35,17 @@ type SectionId = "containers" | "images" | "volumes" | "networks";
 
 interface Prefs {
   collapsed: Partial<Record<SectionId, boolean>>;
+  /** Compose projects folded in the Containers section, by name. */
+  collapsedProjects: Record<string, boolean>;
   showStopped: boolean;
 }
 
 function readPrefs(): Prefs {
   try {
     const p = JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}");
-    return { collapsed: p.collapsed ?? {}, showStopped: !!p.showStopped };
+    return { collapsed: p.collapsed ?? {}, collapsedProjects: p.collapsedProjects ?? {}, showStopped: !!p.showStopped };
   } catch {
-    return { collapsed: {}, showStopped: false };
+    return { collapsed: {}, collapsedProjects: {}, showStopped: false };
   }
 }
 
@@ -80,6 +86,8 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
       return next;
     });
   const toggle = (id: SectionId) => updatePrefs((p) => ({ ...p, collapsed: { ...p.collapsed, [id]: !p.collapsed[id] } }));
+  const toggleProject = (name: string) =>
+    updatePrefs((p) => ({ ...p, collapsedProjects: { ...p.collapsedProjects, [name]: !p.collapsedProjects[name] } }));
 
   /** Runs docker for the item with key, then lists everything again. */
   const act = async (key: string, args: string[]) => {
@@ -114,6 +122,22 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
     void remove(`c:${c.id}`, `Remove container ${c.name}?`, running ? "It is running: it will be stopped first." : "Its file changes are lost.", args);
   };
 
+  /** Acts on every container of a project, the hidden stopped ones too. */
+  const projectAction = (p: ComposeProject, action: ContainerAction) => {
+    const args = containersArgs(action, p.containers.map((c) => c.id));
+    if (action !== "remove") return void act(`p:${p.name}`, args);
+    const n = p.containers.length;
+    void remove(
+      `p:${p.name}`,
+      `Remove project ${p.name}?`,
+      `${n === 1 ? "Its container is" : `Its ${n} containers are`} removed; running ones are stopped first. Its volumes and networks are kept.`,
+      args,
+    );
+  };
+
+  const openProjectLogs = (p: ComposeProject) =>
+    void api.terminals.open({ command: projectLogsCommand(p.name), title: `${p.name} logs`, place: "editor", icon: "fileText", tag: "docker" });
+
   const openTerminal = (c: Container, kind: "logs" | "shell") =>
     void api.terminals.open({
       command: kind === "logs" ? logsCommand(c) : shellCommand(c),
@@ -132,19 +156,19 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
     return (
       <section key={id} aria-label={title}>
         <SectionHeader actions={!collapsed && actions}>
-          <button type="button" className="flex items-center gap-1 uppercase" aria-expanded={!collapsed} onClick={() => toggle(id)}>
-            <api.ui.Icon name={collapsed ? "chevronRight" : "chevronDown"} className="size-3" />
+          <button type="button" className="mdk:flex mdk:items-center mdk:gap-1 mdk:uppercase" aria-expanded={!collapsed} onClick={() => toggle(id)}>
+            <api.ui.Icon name={collapsed ? "chevronRight" : "chevronDown"} className="mdk:size-3" />
             {title}
-            {n !== undefined && <span className="mdk-count">({n})</span>}
+            {n !== undefined && <span className="mdk:font-normal">({n})</span>}
           </button>
         </SectionHeader>
         {!collapsed &&
           (listedItems?.error ? (
-            <p className="px-3 pb-2 text-danger select-text">{listedItems.error}</p>
+            <p className="mdk:px-3 mdk:pb-2 mdk:text-danger mdk:select-text">{listedItems.error}</p>
           ) : listedItems?.items?.length ? (
-            <ul className="pb-2">{body(listedItems.items)}</ul>
+            <ul className="mdk:pb-2">{body(listedItems.items)}</ul>
           ) : (
-            <p className="px-3 pb-2 text-fg-muted">{id === "containers" && !prefs.showStopped ? "No running containers." : `No ${id}.`}</p>
+            <p className="mdk:px-3 mdk:pb-2 mdk:text-fg-muted">{id === "containers" && !prefs.showStopped ? "No running containers." : `No ${id}.`}</p>
           ))}
       </section>
     );
@@ -155,24 +179,57 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
     containers?.items && !prefs.showStopped ? { items: containers.items.filter((c) => c.state === "running" || c.state === "restarting" || c.state === "paused") } : containers;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="mdk:flex mdk:min-h-0 mdk:flex-1 mdk:flex-col">
       <SectionHeader actions={<IconButton icon="refresh" title="Refresh" onClick={() => void load()} disabled={!connId} />}>Docker on {where}</SectionHeader>
       {!connId ? (
-        <p className="px-3 text-fg-muted">Open a folder to see Docker where it is.</p>
+        <p className="mdk:px-3 mdk:text-fg-muted">Open a folder to see Docker where it is.</p>
       ) : current?.error ? (
-        <div className="mx-3 flex flex-col items-start gap-2">
-          <p className="text-danger select-text">{current.error}</p>
+        <div className="mdk:mx-3 mdk:flex mdk:flex-col mdk:items-start mdk:gap-2">
+          <p className="mdk:text-danger mdk:select-text">{current.error}</p>
           <Button onClick={() => void load()}>Retry</Button>
         </div>
       ) : !snapshot ? (
-        <p className="px-3 text-fg-muted">Loading…</p>
+        <p className="mdk:px-3 mdk:text-fg-muted">Loading…</p>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto pb-2">
+        <div className="mdk:min-h-0 mdk:flex-1 mdk:overflow-auto mdk:pb-2">
           {section(
             "containers",
             "Containers",
             shownContainers,
-            (items) => items.map((c) => <ContainerRow key={c.id} api={api} c={c} busy={busy.has(`c:${c.id}`)} onAction={containerAction} onTerminal={openTerminal} />),
+            (items) => {
+              const { projects, loose } = groupContainers(items);
+              // A project's buttons act on all its containers, not only the ones shown.
+              const all = new Map(groupContainers(containers?.items ?? []).projects.map((p) => [p.name, p]));
+              const row = (c: Container, inProject?: boolean) => (
+                <ContainerRow
+                  key={c.id}
+                  api={api}
+                  c={c}
+                  label={inProject ? c.service || c.name : undefined}
+                  indent={inProject}
+                  busy={busy.has(`c:${c.id}`) || (!!c.project && busy.has(`p:${c.project}`))}
+                  onAction={containerAction}
+                  onTerminal={openTerminal}
+                />
+              );
+              return [
+                ...projects.map((shown) => (
+                  <ProjectRow
+                    key={`p:${shown.name}`}
+                    api={api}
+                    project={all.get(shown.name) ?? shown}
+                    collapsed={!!prefs.collapsedProjects[shown.name]}
+                    busy={busy.has(`p:${shown.name}`)}
+                    onToggle={() => toggleProject(shown.name)}
+                    onAction={projectAction}
+                    onLogs={openProjectLogs}
+                  >
+                    {shown.containers.map((c) => row(c, true))}
+                  </ProjectRow>
+                )),
+                ...loose.map((c) => row(c)),
+              ];
+            },
             undefined,
             <IconButton
               icon={prefs.showStopped ? ICONS.eyeOff : ICONS.eye}
@@ -206,18 +263,73 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
 
 const STATE_COLOURS: Record<string, string> = { running: "#3fb950", restarting: "#d29922", paused: "#d29922" };
 
-const rowClass = "group flex items-center gap-2 py-1 pr-1 pl-3 hover:bg-hover";
-const actionsClass = "mdk-actions invisible flex shrink-0 items-center group-hover:visible";
+const rowBase = "mdk:group mdk:flex mdk:items-center mdk:gap-2 mdk:py-1 mdk:pr-1 mdk:hover:bg-hover";
+const rowClass = `${rowBase} mdk:pl-3`;
+const actionsClass = "mdk:invisible mdk:flex mdk:shrink-0 mdk:items-center mdk:group-hover:visible mdk:focus-within:visible";
+
+function ProjectRow({
+  api,
+  project,
+  collapsed,
+  busy,
+  onToggle,
+  onAction,
+  onLogs,
+  children,
+}: {
+  api: MatrixPluginAPI;
+  /** The project with all its containers, the hidden ones too. */
+  project: ComposeProject;
+  collapsed: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onAction: (p: ComposeProject, action: ContainerAction) => void;
+  onLogs: (p: ComposeProject) => void;
+  children: ReactNode;
+}) {
+  const { Icon, IconButton } = api.ui;
+  const total = project.containers.length;
+  const running = project.containers.filter((c) => c.state === "running").length;
+  return (
+    <li>
+      <div className={rowClass} title={project.name}>
+        <button type="button" className="mdk:flex mdk:min-w-0 mdk:flex-1 mdk:items-center mdk:gap-1.5" aria-expanded={!collapsed} onClick={onToggle}>
+          <Icon name={collapsed ? "chevronRight" : "chevronDown"} className="mdk:size-3 mdk:shrink-0" />
+          <Icon name={ICONS.compose} className="mdk:size-3.5 mdk:shrink-0 mdk:text-fg-muted" />
+          <span className="mdk:min-w-0 mdk:truncate">{project.name}</span>
+        </button>
+        <span className="mdk:shrink-0 mdk:text-[11px] mdk:text-fg-muted">{running < total ? `${running}/${total} running` : total}</span>
+        <span className={actionsClass}>
+          {running ? (
+            <IconButton icon={ICONS.stop} title="Stop" disabled={busy} onClick={() => onAction(project, "stop")} />
+          ) : (
+            <IconButton icon={ICONS.play} title="Start" disabled={busy} onClick={() => onAction(project, "start")} />
+          )}
+          <IconButton icon={ICONS.restart} title="Restart" disabled={busy} onClick={() => onAction(project, "restart")} />
+          <IconButton icon="fileText" title="Logs" onClick={() => onLogs(project)} />
+          <IconButton icon="trash" title="Remove" disabled={busy} onClick={() => onAction(project, "remove")} />
+        </span>
+      </div>
+      {!collapsed && <ul>{children}</ul>}
+    </li>
+  );
+}
 
 function ContainerRow({
   api,
   c,
+  label,
+  indent,
   busy,
   onAction,
   onTerminal,
 }: {
   api: MatrixPluginAPI;
   c: Container;
+  /** What the row says in place of the container's name. */
+  label?: string;
+  /** Sits under a project's row. */
+  indent?: boolean;
   busy: boolean;
   onAction: (c: Container, action: ContainerAction) => void;
   onTerminal: (c: Container, kind: "logs" | "shell") => void;
@@ -226,11 +338,11 @@ function ContainerRow({
   const running = c.state === "running";
   const tooltip = [c.name, c.image, c.status, c.ports].filter(Boolean).join("\n");
   return (
-    <li className={rowClass} title={tooltip}>
-      <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: STATE_COLOURS[c.state] ?? "var(--color-fg-muted)" }} aria-label={c.state} />
-      <span className="min-w-0 flex-1 truncate">
-        {c.name}
-        <span className="ml-1 text-[11px] text-fg-muted">{c.image}</span>
+    <li className={indent ? `${rowBase} mdk:pl-7` : rowClass} title={tooltip}>
+      <span className="mdk:size-1.5 mdk:shrink-0 mdk:rounded-full" style={{ backgroundColor: STATE_COLOURS[c.state] ?? "var(--color-fg-muted)" }} aria-label={c.state} />
+      <span className="mdk:min-w-0 mdk:flex-1 mdk:truncate">
+        {label ?? c.name}
+        <span className="mdk:ml-1 mdk:text-[11px] mdk:text-fg-muted">{c.image}</span>
       </span>
       <span className={actionsClass}>
         {running ? (
@@ -250,29 +362,29 @@ function ContainerRow({
 function ImageRow({ api, group, busy, onRemove }: { api: MatrixPluginAPI; group: ImageGroup; busy: Set<string>; onRemove: (ref: string, label: string) => void }) {
   const { Icon } = api.ui;
   return (
-    <li className="py-1 pr-1 pl-3">
-      <div className="flex items-center gap-2" title={group.repository}>
-        <Icon name={ICONS.image} className="size-3.5 text-fg-muted" />
-        <span className="min-w-0 flex-1 truncate">{group.repository}</span>
+    <li className="mdk:py-1 mdk:pr-1 mdk:pl-3">
+      <div className="mdk:flex mdk:items-center mdk:gap-2" title={group.repository}>
+        <Icon name={ICONS.image} className="mdk:size-3.5 mdk:text-fg-muted" />
+        <span className="mdk:min-w-0 mdk:flex-1 mdk:truncate">{group.repository}</span>
       </div>
-      <div className="mt-1 flex flex-wrap gap-1 pl-6">
+      <div className="mdk:mt-1 mdk:flex mdk:flex-wrap mdk:gap-1 mdk:pl-6">
         {group.tags.map((t) => (
           <span
             key={t.ref}
-            className="group flex items-center gap-1 rounded bg-panel-2 px-1.5 text-[11px] ring-1 ring-line"
+            className="mdk:group mdk:flex mdk:items-center mdk:gap-1 mdk:rounded mdk:bg-panel-2 mdk:px-1.5 mdk:text-[11px] mdk:ring-1 mdk:ring-line"
             title={[t.ref, shortId(t.id), t.size, t.created].filter(Boolean).join("\n")}
           >
             {t.tag}
-            <span className="text-fg-muted">{t.size}</span>
+            <span className="mdk:text-fg-muted">{t.size}</span>
             <button
               type="button"
               aria-label={`Remove ${t.ref}`}
               title="Remove"
               disabled={busy.has(`i:${t.ref}`)}
-              className="text-fg-muted hover:text-fg disabled:opacity-40"
+              className="mdk:text-fg-muted mdk:hover:text-fg mdk:disabled:opacity-40"
               onClick={() => onRemove(t.ref, group.repository === "<none>" ? t.tag : t.ref)}
             >
-              <Icon name="close" className="size-3" />
+              <Icon name="close" className="mdk:size-3" />
             </button>
           </span>
         ))}
@@ -285,9 +397,9 @@ function VolumeRow({ api, v, busy, onRemove }: { api: MatrixPluginAPI; v: Volume
   const { Icon, IconButton } = api.ui;
   return (
     <li className={rowClass} title={v.name}>
-      <Icon name="fileDatabase" className="size-3.5 text-fg-muted" />
-      <span className="min-w-0 flex-1 truncate">{v.name}</span>
-      <span className="shrink-0 text-[11px] text-fg-muted">{v.driver}</span>
+      <Icon name="fileDatabase" className="mdk:size-3.5 mdk:text-fg-muted" />
+      <span className="mdk:min-w-0 mdk:flex-1 mdk:truncate">{v.name}</span>
+      <span className="mdk:shrink-0 mdk:text-[11px] mdk:text-fg-muted">{v.driver}</span>
       <span className={actionsClass}>
         <IconButton icon="trash" title="Remove" disabled={busy} onClick={onRemove} />
       </span>
@@ -300,15 +412,15 @@ function NetworkRow({ api, n, busy, onRemove }: { api: MatrixPluginAPI; n: Netwo
   const builtin = BUILTIN_NETWORKS.has(n.name);
   return (
     <li className={rowClass} title={[n.name, n.driver, n.scope].filter(Boolean).join("\n")}>
-      <Icon name={ICONS.network} className="size-3.5 text-fg-muted" />
-      <span className="min-w-0 flex-1 truncate">{n.name}</span>
-      <span className="shrink-0 text-[11px] text-fg-muted">
+      <Icon name={ICONS.network} className="mdk:size-3.5 mdk:text-fg-muted" />
+      <span className="mdk:min-w-0 mdk:flex-1 mdk:truncate">{n.name}</span>
+      <span className="mdk:shrink-0 mdk:text-[11px] mdk:text-fg-muted">
         {n.driver}
         {n.scope && n.scope !== "local" ? ` · ${n.scope}` : ""}
       </span>
       {builtin ? (
         // Takes the Remove button's place, so the driver lines up with the other rows'.
-        <span className="size-6 shrink-0" data-testid="no-remove" aria-hidden="true" />
+        <span className="mdk:size-6 mdk:shrink-0" data-testid="no-remove" aria-hidden="true" />
       ) : (
         <span className={actionsClass}>
           <IconButton icon="trash" title="Remove" disabled={busy} onClick={onRemove} />

@@ -1,0 +1,35 @@
+/* The plugin's own Tailwind build. scripts/build.mjs compiles it into index.js, and activate()
+   adds it to the page.
+
+   Matrix's Tailwind only builds the classes the app itself uses. This build makes the ones the
+   plugin uses, under the mdk: prefix (mdk:flex, mdk:hover:bg-hover), so they never redefine or
+   reorder the app's own classes. It has no preflight and defines no variables: the theme is
+   inlined, and the colours are Matrix's, which follow the OS appearance. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme) theme(inline) prefix(mdk);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "./**/*.tsx";
+@source not "./**/*.test.tsx";
+
+/* As in Matrix's frontend/src/index.css. */
+@theme inline {
+  --color-app: var(--c-app);
+  --color-panel: var(--c-panel);
+  --color-panel-2: var(--c-panel-2);
+  --color-titlebar: var(--c-titlebar);
+  --color-line: var(--c-line);
+  --color-hover: var(--c-hover);
+  --color-selected: var(--c-selected);
+  --color-fg: var(--c-fg);
+  --color-fg-muted: var(--c-fg-muted);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-status: var(--c-status);
+  --color-danger: var(--c-danger);
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", Menlo, Monaco, "Courier New", monospace;
+}
