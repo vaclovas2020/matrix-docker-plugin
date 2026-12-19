@@ -88,7 +88,7 @@ it("shows running containers, images with their tags, volumes and networks", asy
   const networks = screen.getByRole("region", { name: "Networks" });
   expect(within(networks).getAllByTitle("Remove")).toHaveLength(1);
   // Their row keeps the button's space, so the driver lines up with the other rows'.
-  const bridge = within(networks).getByText("bridge", { selector: "span.truncate" }).closest("li")!;
+  const bridge = within(networks).getByText("bridge", { selector: "span.mdk\\:truncate" }).closest("li")!;
   expect(within(bridge).getByTestId("no-remove").className).toContain("size-6");
 });
 
@@ -110,7 +110,11 @@ it("groups Compose containers under their project, before the others", async () 
   const shop = within(containers).getByRole("button", { name: "shop" }).closest("li")!;
   expect(within(shop).getByText("1/2 running")).toBeTruthy();
   // Its containers go by their service, and the stopped one is hidden until asked for.
-  expect(within(shop).getByText("api").closest("li")!.title).toContain("shop-api-1");
+  const apiRow = within(shop).getByText("api").closest("li")!;
+  expect(apiRow.title).toContain("shop-api-1");
+  // Indented under the project.
+  expect(apiRow.className).toContain("mdk:pl-7");
+  expect(apiRow.className).not.toContain("pl-3");
   expect(within(shop).queryByText("db")).toBeNull();
   const rows = within(containers).getAllByRole("listitem");
   expect(rows.indexOf(shop)).toBeLessThan(rows.indexOf(within(containers).getByText("web").closest("li")!));

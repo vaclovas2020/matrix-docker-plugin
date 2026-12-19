@@ -5,17 +5,14 @@ import { ICONS } from "./icons";
 import type { MatrixPluginAPI } from "./matrix";
 import { React, setReact } from "./react";
 
-// What the app's Tailwind build lacks.
-const CSS = `
-.mdk-actions:focus-within { visibility: visible; }
-.mdk-count { font-weight: 400; }
-`;
+/** The plugin's Tailwind build of src/styles.css, put in by scripts/build.mjs. */
+declare const MDK_CSS: string;
 
 export function activate(api: MatrixPluginAPI) {
   setReact(api.React);
   const style = document.createElement("style");
   style.dataset.plugin = api.pluginId;
-  style.textContent = CSS;
+  style.textContent = MDK_CSS;
   document.head.append(style);
   api.sidebar.registerView({
     id: "docker",
