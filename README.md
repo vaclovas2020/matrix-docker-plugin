@@ -6,7 +6,9 @@ one is connected, else on this Mac.
 
 - **Containers**: the running ones, or all of them with the eye button. Each row can start or
   stop, restart and remove its container, follow its logs, or open a shell in it. Logs and
-  shells open in terminal tabs.
+  shells open in terminal tabs. Containers from Docker Compose are grouped by project, listed
+  by service. A project can be started, stopped, restarted or removed as a whole, and its logs
+  follow every service (that needs the Compose plugin).
 - **Images**: grouped by repository, with their tags and sizes. Each tag can be removed.
 - **Volumes** and **Networks**: each can be removed, except the built-in `bridge`, `host` and
   `none` networks.

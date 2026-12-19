@@ -2,14 +2,18 @@ import type { ReactNode } from "react";
 import {
   BUILTIN_NETWORKS,
   containerArgs,
+  containersArgs,
   docker,
+  groupContainers,
   imageRemoveArgs,
   loadSnapshot,
   logsCommand,
   networkRemoveArgs,
+  projectLogsCommand,
   shellCommand,
   shortId,
   volumeRemoveArgs,
+  type ComposeProject,
   type Container,
   type ContainerAction,
   type ImageGroup,
@@ -31,15 +35,17 @@ type SectionId = "containers" | "images" | "volumes" | "networks";
 
 interface Prefs {
   collapsed: Partial<Record<SectionId, boolean>>;
+  /** Compose projects folded in the Containers section, by name. */
+  collapsedProjects: Record<string, boolean>;
   showStopped: boolean;
 }
 
 function readPrefs(): Prefs {
   try {
     const p = JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}");
-    return { collapsed: p.collapsed ?? {}, showStopped: !!p.showStopped };
+    return { collapsed: p.collapsed ?? {}, collapsedProjects: p.collapsedProjects ?? {}, showStopped: !!p.showStopped };
   } catch {
-    return { collapsed: {}, showStopped: false };
+    return { collapsed: {}, collapsedProjects: {}, showStopped: false };
   }
 }
 
@@ -80,6 +86,8 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
       return next;
     });
   const toggle = (id: SectionId) => updatePrefs((p) => ({ ...p, collapsed: { ...p.collapsed, [id]: !p.collapsed[id] } }));
+  const toggleProject = (name: string) =>
+    updatePrefs((p) => ({ ...p, collapsedProjects: { ...p.collapsedProjects, [name]: !p.collapsedProjects[name] } }));
 
   /** Runs docker for the item with key, then lists everything again. */
   const act = async (key: string, args: string[]) => {
@@ -113,6 +121,22 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
     const running = c.state === "running" || c.state === "paused" || c.state === "restarting";
     void remove(`c:${c.id}`, `Remove container ${c.name}?`, running ? "It is running: it will be stopped first." : "Its file changes are lost.", args);
   };
+
+  /** Acts on every container of a project, the hidden stopped ones too. */
+  const projectAction = (p: ComposeProject, action: ContainerAction) => {
+    const args = containersArgs(action, p.containers.map((c) => c.id));
+    if (action !== "remove") return void act(`p:${p.name}`, args);
+    const n = p.containers.length;
+    void remove(
+      `p:${p.name}`,
+      `Remove project ${p.name}?`,
+      `${n === 1 ? "Its container is" : `Its ${n} containers are`} removed; running ones are stopped first. Its volumes and networks are kept.`,
+      args,
+    );
+  };
+
+  const openProjectLogs = (p: ComposeProject) =>
+    void api.terminals.open({ command: projectLogsCommand(p.name), title: `${p.name} logs`, place: "editor", icon: "fileText", tag: "docker" });
 
   const openTerminal = (c: Container, kind: "logs" | "shell") =>
     void api.terminals.open({
@@ -172,7 +196,40 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
             "containers",
             "Containers",
             shownContainers,
-            (items) => items.map((c) => <ContainerRow key={c.id} api={api} c={c} busy={busy.has(`c:${c.id}`)} onAction={containerAction} onTerminal={openTerminal} />),
+            (items) => {
+              const { projects, loose } = groupContainers(items);
+              // A project's buttons act on all its containers, not only the ones shown.
+              const all = new Map(groupContainers(containers?.items ?? []).projects.map((p) => [p.name, p]));
+              const row = (c: Container, inProject?: boolean) => (
+                <ContainerRow
+                  key={c.id}
+                  api={api}
+                  c={c}
+                  label={inProject ? c.service || c.name : undefined}
+                  indent={inProject}
+                  busy={busy.has(`c:${c.id}`) || (!!c.project && busy.has(`p:${c.project}`))}
+                  onAction={containerAction}
+                  onTerminal={openTerminal}
+                />
+              );
+              return [
+                ...projects.map((shown) => (
+                  <ProjectRow
+                    key={`p:${shown.name}`}
+                    api={api}
+                    project={all.get(shown.name) ?? shown}
+                    collapsed={!!prefs.collapsedProjects[shown.name]}
+                    busy={busy.has(`p:${shown.name}`)}
+                    onToggle={() => toggleProject(shown.name)}
+                    onAction={projectAction}
+                    onLogs={openProjectLogs}
+                  >
+                    {shown.containers.map((c) => row(c, true))}
+                  </ProjectRow>
+                )),
+                ...loose.map((c) => row(c)),
+              ];
+            },
             undefined,
             <IconButton
               icon={prefs.showStopped ? ICONS.eyeOff : ICONS.eye}
@@ -206,18 +263,73 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
 
 const STATE_COLOURS: Record<string, string> = { running: "#3fb950", restarting: "#d29922", paused: "#d29922" };
 
-const rowClass = "group flex items-center gap-2 py-1 pr-1 pl-3 hover:bg-hover";
+const rowBase = "group flex items-center gap-2 py-1 pr-1 hover:bg-hover";
+const rowClass = `${rowBase} pl-3`;
 const actionsClass = "mdk-actions invisible flex shrink-0 items-center group-hover:visible";
+
+function ProjectRow({
+  api,
+  project,
+  collapsed,
+  busy,
+  onToggle,
+  onAction,
+  onLogs,
+  children,
+}: {
+  api: MatrixPluginAPI;
+  /** The project with all its containers, the hidden ones too. */
+  project: ComposeProject;
+  collapsed: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onAction: (p: ComposeProject, action: ContainerAction) => void;
+  onLogs: (p: ComposeProject) => void;
+  children: ReactNode;
+}) {
+  const { Icon, IconButton } = api.ui;
+  const total = project.containers.length;
+  const running = project.containers.filter((c) => c.state === "running").length;
+  return (
+    <li>
+      <div className={rowClass} title={project.name}>
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5" aria-expanded={!collapsed} onClick={onToggle}>
+          <Icon name={collapsed ? "chevronRight" : "chevronDown"} className="size-3 shrink-0" />
+          <Icon name={ICONS.compose} className="size-3.5 shrink-0 text-fg-muted" />
+          <span className="min-w-0 truncate">{project.name}</span>
+        </button>
+        <span className="shrink-0 text-[11px] text-fg-muted">{running < total ? `${running}/${total} running` : total}</span>
+        <span className={actionsClass}>
+          {running ? (
+            <IconButton icon={ICONS.stop} title="Stop" disabled={busy} onClick={() => onAction(project, "stop")} />
+          ) : (
+            <IconButton icon={ICONS.play} title="Start" disabled={busy} onClick={() => onAction(project, "start")} />
+          )}
+          <IconButton icon={ICONS.restart} title="Restart" disabled={busy} onClick={() => onAction(project, "restart")} />
+          <IconButton icon="fileText" title="Logs" onClick={() => onLogs(project)} />
+          <IconButton icon="trash" title="Remove" disabled={busy} onClick={() => onAction(project, "remove")} />
+        </span>
+      </div>
+      {!collapsed && <ul>{children}</ul>}
+    </li>
+  );
+}
 
 function ContainerRow({
   api,
   c,
+  label,
+  indent,
   busy,
   onAction,
   onTerminal,
 }: {
   api: MatrixPluginAPI;
   c: Container;
+  /** What the row says in place of the container's name. */
+  label?: string;
+  /** Sits under a project's row. */
+  indent?: boolean;
   busy: boolean;
   onAction: (c: Container, action: ContainerAction) => void;
   onTerminal: (c: Container, kind: "logs" | "shell") => void;
@@ -226,10 +338,10 @@ function ContainerRow({
   const running = c.state === "running";
   const tooltip = [c.name, c.image, c.status, c.ports].filter(Boolean).join("\n");
   return (
-    <li className={rowClass} title={tooltip}>
+    <li className={indent ? `${rowBase} pl-7` : rowClass} title={tooltip}>
       <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: STATE_COLOURS[c.state] ?? "var(--color-fg-muted)" }} aria-label={c.state} />
       <span className="min-w-0 flex-1 truncate">
-        {c.name}
+        {label ?? c.name}
         <span className="ml-1 text-[11px] text-fg-muted">{c.image}</span>
       </span>
       <span className={actionsClass}>

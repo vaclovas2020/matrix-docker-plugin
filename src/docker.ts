@@ -11,6 +11,16 @@ export interface Container {
   /** Docker's own words, e.g. "Up 2 hours" or "Exited (0) 3 days ago". */
   status: string;
   ports: string;
+  /** The Docker Compose project it belongs to, if any. */
+  project?: string;
+  /** Its service in that project. */
+  service?: string;
+}
+
+/** A Docker Compose project: the containers labelled with its name. */
+export interface ComposeProject {
+  name: string;
+  containers: Container[];
 }
 
 export interface ImageTag {
@@ -126,17 +136,66 @@ function str(row: Record<string, unknown>, ...keys: string[]): string {
   return "";
 }
 
+/**
+ * A container's labels. Docker gives them as "a=1,b=2", Podman as an object. A piece without
+ * "=" belongs to the value before it: Compose's config_files label can hold commas.
+ */
+export function parseLabels(v: unknown): Record<string, string> {
+  const labels: Record<string, string> = {};
+  if (typeof v === "string") {
+    let last: string | null = null;
+    for (const piece of v.split(",")) {
+      const eq = piece.indexOf("=");
+      if (eq > 0) {
+        last = piece.slice(0, eq);
+        labels[last] = piece.slice(eq + 1);
+      } else if (last !== null) {
+        labels[last] += "," + piece;
+      }
+    }
+  } else if (v && typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, val] of Object.entries(v)) if (val !== undefined && val !== null) labels[k] = String(val);
+  }
+  return labels;
+}
+
 export function parseContainer(row: Record<string, unknown>): Container {
   const status = str(row, "Status");
   let state = str(row, "State").toLowerCase();
   if (!state) state = /^up\b/i.test(status) ? (/paused/i.test(status) ? "paused" : "running") : "exited";
-  return {
+  const labels = parseLabels(row.Labels);
+  const c: Container = {
     id: str(row, "ID", "Id"),
     name: str(row, "Names", "Name").replace(/^\//, ""),
     image: str(row, "Image"),
     state,
     status,
     ports: str(row, "Ports"),
+  };
+  const project = labels["com.docker.compose.project"];
+  if (project) {
+    c.project = project;
+    c.service = labels["com.docker.compose.service"] || undefined;
+  }
+  return c;
+}
+
+/** Containers by Compose project, sorted, and the ones in no project in their own order. */
+export function groupContainers(cs: Container[]): { projects: ComposeProject[]; loose: Container[] } {
+  const projects = new Map<string, Container[]>();
+  const loose: Container[] = [];
+  for (const c of cs) {
+    if (c.project) projects.set(c.project, [...(projects.get(c.project) ?? []), c]);
+    else loose.push(c);
+  }
+  return {
+    projects: [...projects]
+      .map(([name, containers]) => ({
+        name,
+        containers: containers.sort((a, b) => (a.service ?? "").localeCompare(b.service ?? "") || a.name.localeCompare(b.name)),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    loose,
   };
 }
 
@@ -216,9 +275,11 @@ export async function docker(api: MatrixPluginAPI, args: string[]): Promise<void
 
 export type ContainerAction = "start" | "stop" | "restart" | "remove";
 
-export function containerArgs(action: ContainerAction, id: string): string[] {
-  return action === "remove" ? ["rm", "-f", id] : [action, id];
+export function containersArgs(action: ContainerAction, ids: string[]): string[] {
+  return action === "remove" ? ["rm", "-f", ...ids] : [action, ...ids];
 }
+
+export const containerArgs = (action: ContainerAction, id: string) => containersArgs(action, [id]);
 
 export const imageRemoveArgs = (ref: string) => ["image", "rm", ref];
 export const volumeRemoveArgs = (name: string) => ["volume", "rm", name];
@@ -231,6 +292,9 @@ export function shellQuote(s: string): string {
 
 /** What a terminal types to follow a container's log. */
 export const logsCommand = (c: Container) => `docker logs -f --tail 200 ${shellQuote(c.name || c.id)}`;
+
+/** What a terminal types to follow the logs of every service of a Compose project. */
+export const projectLogsCommand = (name: string) => `docker compose -p ${shellQuote(name)} logs -f --tail 200`;
 
 /** What a terminal types to open a shell in a container: bash when it has it, else sh. */
 export const shellCommand = (c: Container) =>

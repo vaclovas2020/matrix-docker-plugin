@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   containerArgs,
+  containersArgs,
   docker,
   friendlyError,
+  groupContainers,
   groupImages,
   imageRemoveArgs,
   listScript,
@@ -10,8 +12,10 @@ import {
   logsCommand,
   networkRemoveArgs,
   parseContainer,
+  parseLabels,
   parseNetwork,
   parseVolume,
+  projectLogsCommand,
   shellCommand,
   shellQuote,
   splitSections,
@@ -68,6 +72,36 @@ describe("parsing", () => {
     expect(parseContainer({ Status: "Up 3 minutes (Paused)" }).state).toBe("paused");
     expect(parseContainer({ Status: "Exited (0) 2 days ago" }).state).toBe("exited");
     expect(parseContainer({ Names: null, Ports: "" })).toMatchObject({ name: "", ports: "" });
+  });
+
+  it("reads labels as docker and podman give them", () => {
+    expect(
+      parseLabels("com.docker.compose.project=shop,com.docker.compose.project.config_files=/a/compose.yml,/a/override.yml,x=a=b"),
+    ).toEqual({ "com.docker.compose.project": "shop", "com.docker.compose.project.config_files": "/a/compose.yml,/a/override.yml", x: "a=b" });
+    expect(parseLabels({ a: "1", b: 2, c: null })).toEqual({ a: "1", b: "2" });
+    expect(parseLabels("")).toEqual({});
+    expect(parseLabels(",junk,=x")).toEqual({});
+    expect(parseLabels(null)).toEqual({});
+    expect(parseLabels(["a=1"])).toEqual({});
+  });
+
+  it("reads a container's Compose project and service", () => {
+    expect(parseContainer({ Names: "shop-api-1", Labels: "com.docker.compose.service=api,com.docker.compose.project=shop" })).toMatchObject({
+      project: "shop",
+      service: "api",
+    });
+    expect(parseContainer({ Labels: { "com.docker.compose.project": "shop" } })).toMatchObject({ project: "shop", service: undefined });
+    expect(parseContainer({ Labels: "com.docker.compose.service=api" })).not.toHaveProperty("project");
+  });
+
+  it("groups containers by project, sorted, and keeps the others in order", () => {
+    const c = (name: string, project?: string, service?: string): Container => ({ id: name, name, image: "", state: "running", status: "", ports: "", project, service });
+    const { projects, loose } = groupContainers([c("z"), c("shop-web-1", "shop", "web"), c("blog-1", "blog"), c("a"), c("shop-api-2", "shop", "api"), c("shop-api-1", "shop", "api")]);
+    expect(projects.map((p) => [p.name, p.containers.map((x) => x.name)])).toEqual([
+      ["blog", ["blog-1"]],
+      ["shop", ["shop-api-1", "shop-api-2", "shop-web-1"]],
+    ]);
+    expect(loose.map((x) => x.name)).toEqual(["z", "a"]);
   });
 
   it("groups images by repository, untagged ones last", () => {
@@ -168,6 +202,10 @@ describe("actions", () => {
     expect(containerArgs("stop", "a")).toEqual(["stop", "a"]);
     expect(containerArgs("restart", "a")).toEqual(["restart", "a"]);
     expect(containerArgs("remove", "a")).toEqual(["rm", "-f", "a"]);
+    expect(containersArgs("start", ["a", "b"])).toEqual(["start", "a", "b"]);
+    expect(containersArgs("stop", ["a", "b"])).toEqual(["stop", "a", "b"]);
+    expect(containersArgs("restart", ["a", "b"])).toEqual(["restart", "a", "b"]);
+    expect(containersArgs("remove", ["a", "b"])).toEqual(["rm", "-f", "a", "b"]);
     expect(imageRemoveArgs("redis:7")).toEqual(["image", "rm", "redis:7"]);
     expect(volumeRemoveArgs("v")).toEqual(["volume", "rm", "v"]);
     expect(networkRemoveArgs("n")).toEqual(["network", "rm", "n"]);
@@ -178,6 +216,8 @@ describe("actions", () => {
     expect(shellQuote("it's here")).toBe(`'it'\\''s here'`);
     const c: Container = { id: "abc", name: "web", image: "", state: "running", status: "", ports: "" };
     expect(logsCommand(c)).toBe("docker logs -f --tail 200 web");
+    expect(projectLogsCommand("shop")).toBe("docker compose -p shop logs -f --tail 200");
+    expect(projectLogsCommand("my shop")).toBe("docker compose -p 'my shop' logs -f --tail 200");
     expect(shellCommand({ ...c, name: "" })).toBe("docker exec -it abc sh -c 'command -v bash >/dev/null && exec bash || exec sh'");
   });
 });
