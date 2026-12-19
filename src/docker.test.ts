@@ -26,7 +26,7 @@ import type { ExecResult, MatrixPluginAPI } from "./matrix";
 import { j, listing } from "./test/fixtures";
 
 function fakeAPI(results: ExecResult[]): MatrixPluginAPI {
-  const exec = vi.fn();
+  const exec = vi.fn<MatrixPluginAPI["exec"]>();
   for (const r of results) exec.mockResolvedValueOnce(r);
   return { exec, workspace: () => ({ connId: "c1", root: "/r", remote: true, where: "me@box" }) } as unknown as MatrixPluginAPI;
 }

@@ -52,11 +52,11 @@ function makeAPI(ws: Partial<Workspace> = {}) {
     },
     useWorkspace: () => workspace,
     workspace: () => workspace,
-    sidebar: { registerView: vi.fn(() => () => {}) },
-    terminals: { open: vi.fn(async () => {}) },
-    exec: vi.fn(async (_cmd: string, args: string[] = []) => (args[1]?.includes("@@matrix-docker") ? ok(LISTING) : ok(""))),
-    toast: vi.fn(),
-    confirm: vi.fn(async () => "remove" as string | null),
+    sidebar: { registerView: vi.fn<MatrixPluginAPI["sidebar"]["registerView"]>(() => () => {}) },
+    terminals: { open: vi.fn<MatrixPluginAPI["terminals"]["open"]>(async () => {}) },
+    exec: vi.fn<MatrixPluginAPI["exec"]>(async (_cmd, args = []) => (args[1]?.includes("@@matrix-docker") ? ok(LISTING) : ok(""))),
+    toast: vi.fn<MatrixPluginAPI["toast"]>(),
+    confirm: vi.fn<MatrixPluginAPI["confirm"]>(async () => "remove"),
   };
   return api satisfies MatrixPluginAPI;
 }

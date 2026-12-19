@@ -58,10 +58,10 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
   const [prefs, setPrefs] = React.useState(readPrefs);
   // What is being done to, by key, so its buttons wait.
   const [busy, setBusy] = React.useState<Set<string>>(() => new Set());
-  const request = React.useRef(0);
+  const requestRef = React.useRef(0);
 
   const load = React.useCallback(async () => {
-    const n = ++request.current;
+    const n = ++requestRef.current;
     if (!connId) return;
     let next: NonNullable<typeof result>;
     try {
@@ -70,7 +70,7 @@ export function DockerPanel({ api }: { api: MatrixPluginAPI }) {
       next = { key: connId, error: e instanceof Error ? e.message : String(e) };
     }
     // A later listing, or another connection's, replaces this one.
-    if (n === request.current) setResult(next);
+    if (n === requestRef.current) setResult(next);
   }, [api, connId, where]);
 
   React.useEffect(() => {
